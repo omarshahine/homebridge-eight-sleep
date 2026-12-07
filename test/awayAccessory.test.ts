@@ -50,6 +50,21 @@ function setup(setAway = vi.fn(async () => undefined)) {
 }
 
 describe('AwayAccessory writes', () => {
+  it('clears confirmation and ignores the previous binding completion', async () => {
+    let finish!: () => void;
+    const { away, setter, onWritten } = setup(vi.fn(() => new Promise<void>(r => {
+      finish = r;
+    })));
+    const request = setter()(true);
+    await Promise.resolve();
+    away.setUserId('replacement');
+    away.applyAway(false);
+    finish();
+    await request;
+    expect(away.isAway).toBe(false);
+    expect(away.confirmationPending).toBe(false);
+    expect(onWritten).not.toHaveBeenCalled();
+  });
   it('keeps an accepted optimistic value until the confirmation poll', async () => {
     const { away, service, onWritten, setAway, setter } = setup();
     await setter()(true);

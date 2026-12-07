@@ -71,6 +71,15 @@ Use the Homebridge UI, or add a platform block:
 - [steipete/eightctl](https://github.com/steipete/eightctl) for the reverse-engineered API surface this plugin ports.
 - Earlier plugins by [nfarina](https://github.com/nfarina/homebridge-eightsleep) and [tjmehta](https://github.com/tjmehta/homebridge-eightsleep-pod) for the Heater/Cooler idea.
 
+## Development
+
+Use Node.js 24 for development, CI, and publishing. The lint and test tools
+require newer Node versions than the plugin itself. The consumer runtime range
+in `package.json` remains supported. Run `npm ci`, `npm run lint`,
+`npm run build`, and `npm test` before opening a pull request.
+
+`npm pack` and `npm publish` build the distributable through `prepack`.
+
 ## License
 
 MIT

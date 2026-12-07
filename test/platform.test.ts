@@ -129,6 +129,34 @@ afterEach(() => {
 });
 
 describe('EightSleepPlatform', () => {
+  it('rebinds Away reads and writes after a side changes occupants', async () => {
+    const { api, hap, fakeClient } = setup();
+    mockDiscoveryDefaults(fakeClient);
+    api.fire('didFinishLaunching');
+    await flush();
+    fakeClient.device.mockResolvedValue({ leftUserId: 'replacement', rightUserId: 'R', online: true });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fakeClient.getAway).toHaveBeenCalledWith('replacement');
+    const registered = api.registerPlatformAccessories.mock.calls.flatMap(c => c[2] as ReturnType<typeof makeAccessory>[]);
+    const service = registered.find(a => a.UUID.endsWith(':left:away'))!.getService(hap.Service.Switch)!;
+    const characteristic = service.getCharacteristic.mock.results[0].value;
+    await characteristic.onSet.mock.calls[0][0](true);
+    expect(fakeClient.setAway).toHaveBeenCalledWith('replacement', true);
+  });
+
+  it('returns a HAP communication failure for a rejected power command', async () => {
+    const { api, hap, fakeClient } = setup();
+    mockDiscoveryDefaults(fakeClient);
+    api.fire('didFinishLaunching');
+    await flush();
+    fakeClient.setPower.mockRejectedValue(new Error('rejected'));
+    const registered = api.registerPlatformAccessories.mock.calls.flatMap(c => c[2] as ReturnType<typeof makeAccessory>[]);
+    const service = registered.find(a => a.UUID.endsWith(':left'))!.getService(hap.Service.HeaterCooler)!;
+    const characteristic = service.getCharacteristic.mock.results[0].value;
+    await expect(characteristic.onSet.mock.calls[0][0](1)).rejects.toBeInstanceOf(hap.HapStatusError);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(fakeClient.device).toHaveBeenCalledTimes(2);
+  });
   it('skips polling and warns once while rate limited', async () => {
     const { api, log, fakeClient } = setup({ pollInterval: 30 });
     mockDiscoveryDefaults(fakeClient);

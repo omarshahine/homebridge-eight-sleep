@@ -184,6 +184,19 @@ describe('429 handling', () => {
 });
 
 describe('commands', () => {
+  it.each([{}, { result: null }, { result: [] }, { result: false }])('rejects invalid device result %j', async body => {
+    const f = fakeFetch([token(), json(body)]);
+    const c = new EightSleepClient({ email: 'synthetic', password: 'test', fetch: f.fn });
+    await expect(c.device('test-device')).rejects.toThrow();
+  });
+
+  it('propagates successful response body read failures', async () => {
+    const response = json({});
+    vi.spyOn(response, 'text').mockRejectedValue(new Error('read failed'));
+    const f = fakeFetch([token(), response]);
+    const c = new EightSleepClient({ email: 'synthetic', password: 'test', fetch: f.fn });
+    await expect(c.device('test-device')).rejects.toThrow('read failed');
+  });
   async function authed(responses: Response[]) {
     const f = fakeFetch([token(), ...responses]);
     const c = new EightSleepClient({ email: 'a@b.c', password: 'pw', fetch: f.fn, store: mkStore() });

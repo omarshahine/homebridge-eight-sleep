@@ -50,6 +50,10 @@ export class SideController {
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
   private writeInFlight = false;
+  private writeTail?: Promise<void>;
+  private queuedWrites = 0;
+  private revision = 0;
+  private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode };
   private disposed = false;
   private readonly debounceMs: number;
   private readonly setTimeoutFn: typeof setTimeout;
@@ -90,13 +94,14 @@ export class SideController {
    */
   applyState(s: SideState): void {
     this.currentLevel = s.currentLevel;
-    if (this.timer || this.writeInFlight) {
+    if (this.timer || this.queuedWrites > 0) {
       this.opts.onChange(this.view());
       return;
     }
     this.on = s.on;
     this.targetLevel = s.targetLevel;
     this.mode = modeOf(s.targetLevel, this.mode);
+    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode };
     if (s.targetLevel !== 0) {
       this.magnitude = intensityOf(s.targetLevel);
     }
@@ -105,22 +110,29 @@ export class SideController {
 
   async setActive(on: boolean): Promise<void> {
     this.cancelPending();
+    const revision = ++this.revision;
+    const userId = this.userId;
     this.on = on;
     this.opts.onChange(this.view());
     try {
-      await this.opts.commands.setPower(this.userId, on);
-      if (!this.disposed) {
-        this.opts.onWritten?.();
-      }
+      await this.enqueue(() => this.opts.commands.setPower(userId, on));
+      this.confirmed.on = on;
     } catch (err) {
       if (!this.disposed) {
+        this.rollback(revision);
         this.opts.onError?.(err);
+      }
+      throw err;
+    } finally {
+      if (!this.disposed) {
+        this.opts.onWritten?.();
       }
     }
   }
 
   /** Optimistic: the tile flips sign immediately; the write happens after the debounce. */
   setMode(mode: Mode): void {
+    this.revision++;
     this.pendingMode = mode;
     this.mode = mode;
     this.targetLevel = composeLevel(mode, intensityOf(this.targetLevel) || this.magnitude);
@@ -130,6 +142,7 @@ export class SideController {
 
   /** Optimistic: the slider stays where the user put it; the write happens after the debounce. */
   setIntensity(intensity: number): void {
+    this.revision++;
     const v = Math.max(0, Math.min(100, Math.round(intensity)));
     this.pendingIntensity = v;
     if (v > 0) {
@@ -146,6 +159,7 @@ export class SideController {
    * with the slider so a dial drag is one write.
    */
   setTargetTemperature(celsius: number): void {
+    this.revision++;
     const level = levelFromCelsius(celsius);
     const mode = modeOf(level, this.mode);
     const intensity = intensityOf(level);
@@ -218,17 +232,41 @@ export class SideController {
     this.opts.onChange(this.view());
 
     this.writeInFlight = true;
+    const revision = this.revision;
+    const userId = this.userId;
     try {
-      await this.opts.commands.setLevel(this.userId, level);
-      if (!this.disposed) {
-        this.opts.onWritten?.();
-      }
+      await this.enqueue(() => this.opts.commands.setLevel(userId, level));
+      this.confirmed = { on: true, targetLevel: level, mode };
     } catch (err) {
       if (!this.disposed) {
+        this.rollback(revision);
         this.opts.onError?.(err);
       }
     } finally {
       this.writeInFlight = false;
+      if (!this.disposed) {
+        this.opts.onWritten?.();
+      }
     }
+  }
+
+  private enqueue(command: () => Promise<void>): Promise<void> {
+    this.queuedWrites++;
+    const request = this.writeTail ? this.writeTail.then(command) : command();
+    const settled = request.finally(() => {
+      this.queuedWrites--;
+    });
+    this.writeTail = settled.catch(() => undefined);
+    return settled;
+  }
+
+  private rollback(revision: number): void {
+    if (revision !== this.revision) {
+      return;
+    }
+    this.on = this.confirmed.on;
+    this.targetLevel = this.confirmed.targetLevel;
+    this.mode = this.confirmed.mode;
+    this.opts.onChange(this.view());
   }
 }
