@@ -25,6 +25,7 @@ export class AwayAccessory {
   private stableAway = false;
   private pending?: { target: boolean; generation: number; expiresAt?: number };
   private writeGeneration = 0;
+  private bindingGeneration = 0;
   private writeTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: AwayAccessoryDeps) {
@@ -51,6 +52,7 @@ export class AwayAccessory {
       .onSet(async value => {
         const target = value === true;
         const generation = ++this.writeGeneration;
+        const binding = this.bindingGeneration;
         const userId = this.userId;
         this.setDisplayedAway(target);
         this.pending = { target, generation };
@@ -58,23 +60,30 @@ export class AwayAccessory {
 
         // HomeKit may overlap writes. eightctl is synchronous, so serialize
         // requests to preserve arrival order and guarantee the last intent wins.
-        const request = this.writeTail.then(() => deps.client.setAway(userId, target));
+        const request = this.writeTail.then(() => {
+          if (binding === this.bindingGeneration) {
+            return deps.client.setAway(userId, target);
+          }
+        });
         this.writeTail = request.catch(() => undefined);
         try {
           await request;
+          if (binding !== this.bindingGeneration) {
+            return;
+          }
           this.stableAway = target;
           if (this.pending?.generation === generation) {
             this.pending.expiresAt = Date.now() + AwayAccessory.CONFIRM_TIMEOUT_MS;
           }
         } catch (err) {
-          if (this.pending?.generation === generation) {
+          if (binding === this.bindingGeneration && this.pending?.generation === generation) {
             this.pending = undefined;
             this.setDisplayedAway(this.stableAway);
           }
           deps.log.error(`[${deps.displayName}] failed to set away=${target}: ${String(err)}`);
           throw new api.hap.HapStatusError(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
         } finally {
-          if (this.writeGeneration === generation) {
+          if (binding === this.bindingGeneration && this.writeGeneration === generation) {
             deps.onWritten();
           }
         }
@@ -82,6 +91,13 @@ export class AwayAccessory {
   }
 
   setUserId(userId: string): void {
+    if (this.userId === userId) {
+      return;
+    }
+    this.bindingGeneration++;
+    this.pending = undefined;
+    this.stableAway = false;
+    this.setDisplayedAway(false);
     this.userId = userId;
   }
 

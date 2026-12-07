@@ -49,6 +49,51 @@ describe('applyState -> view', () => {
 });
 
 describe('writes', () => {
+  it('keeps newer user input when an older power command fails', async () => {
+    let fail!: (err: Error) => void;
+    const { ctl, commands } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    }));
+    const first = ctl.setActive(true);
+    const rejection = expect(first).rejects.toThrow('rejected');
+    ctl.setIntensity(65);
+    fail(new Error('rejected'));
+    await rejection;
+    expect(ctl.view().intensity).toBe(65);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledWith('L', -65);
+  });
+  it('rejects power failures and requests reconciliation', async () => {
+    const { ctl, commands, onWritten } = make();
+    commands.setPower.mockRejectedValueOnce(new Error('rejected'));
+    await expect(ctl.setActive(true)).rejects.toThrow('rejected');
+    expect(onWritten).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconciles failed level writes', async () => {
+    const { ctl, commands, onWritten } = make();
+    commands.setLevel.mockRejectedValueOnce(new Error('rejected'));
+    ctl.setIntensity(40);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(onWritten).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues Off after the entire in-flight level command', async () => {
+    let finish!: () => void;
+    const { ctl, commands } = make();
+    commands.setLevel.mockImplementationOnce(() => new Promise<void>(r => {
+      finish = r;
+    }));
+    ctl.setIntensity(40);
+    await vi.advanceTimersByTimeAsync(750);
+    const off = ctl.setActive(false);
+    expect(commands.setPower).not.toHaveBeenCalled();
+    finish();
+    await off;
+    expect(commands.setPower).toHaveBeenCalledWith('L', false);
+    expect(ctl.view().active).toBe(false);
+  });
   it('setActive writes immediately and updates optimistically', async () => {
     const { ctl, commands, views, onWritten } = make();
     await ctl.setActive(true);

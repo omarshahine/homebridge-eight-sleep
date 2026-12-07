@@ -332,6 +332,7 @@ export class EightSleepPlatform implements DynamicPlatformPlugin {
     }
 
     for (const a of assignments) {
+      this.aways.get(a.side)?.setUserId(a.userId);
       const side = this.sides.get(a.side);
       if (!side) {
         if (!this.warnedUnmatched.has(a.side)) {
@@ -351,7 +352,11 @@ export class EightSleepPlatform implements DynamicPlatformPlugin {
       try {
         // Keep reading the per-person accessory even if entering Away makes
         // the device payload temporarily omit every side assignment.
-        away.applyAway(await client.getAway(away.targetUserId));
+        const userId = away.targetUserId;
+        const state = await client.getAway(userId);
+        if (away.targetUserId === userId) {
+          away.applyAway(state);
+        }
         this.warnedAway.delete(side);
       } catch (err) {
         if (!this.warnedAway.has(side)) {

@@ -7,12 +7,11 @@ import { join } from 'node:path';
 import { EightSleepClient } from '../dist/eightSleepClient.js';
 import { TokenStore } from '../dist/tokenStore.js';
 import { isHouseholdAway, resolveSideAssignments, sideState } from '../dist/sides.js';
+import { exerciseWrite, selectTarget, writeOptions } from './smoke-write.mjs';
 
 const args = process.argv.slice(2);
-const flag = (name, def) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : def; };
 const write = args.includes('--write');
-const wantSide = flag('--side', 'left');
-const level = Number(flag('--level', '-20'));
+const { side: wantSide, level } = writeOptions(args);
 
 const email = process.env.EIGHT_SLEEP_EMAIL;
 const password = process.env.EIGHT_SLEEP_PASSWORD;
@@ -48,22 +47,12 @@ if (!write) {
   process.exit(0);
 }
 
-const target = before.assignments.find(a => a.side === wantSide) ?? before.assignments[0];
+const target = selectTarget(before.assignments, wantSide);
 const prior = sideState(before.d, target.prefix);
 console.log(`\nWriting level ${level} to ${target.side} (user ${redact(target.userId)}${target.userId === myUserId ? ', me' : ', partner'})`);
-await client.setLevel(target.userId, level);
-await sleep(5000);
-const after = await snapshot('after write');
-const got = sideState(after.d, target.prefix);
-console.log(got.targetLevel === level && got.on ? '\nWRITE OK' : `\nWRITE MISMATCH: expected on target=${level}, got on=${got.on} target=${got.targetLevel}`);
-
-console.log('\nRestoring prior state…');
-if (!prior.on) {
-  await client.setPower(target.userId, false);
-} else {
-  await client.setLevel(target.userId, prior.targetLevel);
-}
-await sleep(5000);
-const restored = await snapshot('after restore');
-const r = sideState(restored.d, target.prefix);
-console.log(r.on === prior.on && (!prior.on || r.targetLevel === prior.targetLevel) ? '\nRESTORE OK' : '\nRESTORE MISMATCH (fix by hand in the Eight Sleep app)');
+await exerciseWrite({
+  client, target, prior, level,
+  read: async label => sideState((await snapshot(label)).d, target.prefix),
+  sleep: () => sleep(5000),
+  report: message => console.log(message),
+});
