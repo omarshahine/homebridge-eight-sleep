@@ -251,7 +251,7 @@ describe('writes', () => {
     ctl.applyState({ on: true, targetLevel: -20, currentLevel: 0, nowHeating: false });
     let oldResult: Promise<unknown> = Promise.resolve();
     if (kind === 'power') {
-      oldResult = ctl.setActive(false).catch(() => undefined);
+      oldResult = expect(ctl.setActive(false)).rejects.toThrow();
     } else {
       ctl.setIntensity(30);
       await vi.advanceTimersByTimeAsync(750);
@@ -287,13 +287,46 @@ describe('writes', () => {
     expect(ctl.view().intensity).toBe(25);
   });
 
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'restores confirmed level fallback for a neutral replacement (failure=%s, newer gesture=%s)', async (fails, newerGesture) => {
+      let settle!: () => void;
+      const onError = vi.fn();
+      const { ctl, commands, onWritten } = make({ onError });
+      commands.setLevel.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+        settle = () => fails ? reject(new Error('old level failed')) : resolve();
+      }));
+      ctl.applyState({ on: true, targetLevel: -20, currentLevel: 0, nowHeating: false });
+      ctl.setMode('heat');
+      ctl.setIntensity(60);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(commands.setLevel).toHaveBeenLastCalledWith('L', 60);
+      if (newerGesture) {
+        // A second gesture must not replace the fallback with the first optimistic write.
+        ctl.setIntensity(70);
+      }
+      ctl.userId = 'replacement';
+      ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+      expect(ctl.view()).toMatchObject({ active: false, mode: 'cool', intensity: 0 });
+      expect(ctl.lastMagnitude).toBe(20);
+      settle();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(onWritten).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(ctl.view()).toMatchObject({ active: false, mode: 'cool', intensity: 0 });
+      expect(ctl.lastMagnitude).toBe(20);
+      ctl.setIntensity(40);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(commands.setLevel).toHaveBeenCalledTimes(2);
+      expect(commands.setLevel).toHaveBeenLastCalledWith('replacement', -40);
+    });
+
   it('cancels queued writes from an earlier generation even after rebinding back', async () => {
     let finish!: () => void;
     const { ctl, commands, onWritten } = make();
     commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
       finish = resolve;
     }));
-    const first = ctl.setActive(true);
+    const first = expect(ctl.setActive(true)).rejects.toThrow('binding changed');
     const queued = ctl.setActive(false);
     const canceled = expect(queued).rejects.toThrow('binding changed');
     ctl.userId = 'replacement';
@@ -314,7 +347,7 @@ describe('writes', () => {
       finish = resolve;
     }));
     ctl.applyState({ on: false, targetLevel: -20, currentLevel: 0, nowHeating: false });
-    const power = ctl.setActive(true);
+    const power = expect(ctl.setActive(true)).rejects.toThrow('binding changed');
     ctl.setMode('heat');
     ctl.setIntensity(30);
     await vi.advanceTimersByTimeAsync(750);

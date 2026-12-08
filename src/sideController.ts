@@ -48,7 +48,6 @@ export class SideController {
   private magnitude: number;
   private bindingGeneration = 0;
   private pendingBinding?: number;
-  private pendingBaseline?: { mode: Mode; magnitude: number; targetLevel: number };
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
@@ -56,7 +55,7 @@ export class SideController {
   // Counts only this binding; writeTail still serializes requests across rebindings.
   private queuedWrites = 0;
   private revision = 0;
-  private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode };
+  private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode, magnitude: DEFAULT_MAGNITUDE };
   private disposed = false;
   private readonly debounceMs: number;
   private readonly setTimeoutFn: typeof setTimeout;
@@ -65,6 +64,7 @@ export class SideController {
   constructor(private readonly opts: SideControllerOptions) {
     this.boundUserId = opts.userId;
     this.magnitude = opts.lastMagnitude && opts.lastMagnitude > 0 ? opts.lastMagnitude : DEFAULT_MAGNITUDE;
+    this.confirmed.magnitude = this.magnitude;
     this.debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.setTimeoutFn = opts.setTimeoutFn ?? setTimeout;
     this.clearTimeoutFn = opts.clearTimeoutFn ?? clearTimeout;
@@ -76,17 +76,15 @@ export class SideController {
 
   set userId(userId: string) {
     if (this.boundUserId !== userId) {
-      if (this.pendingBaseline) {
-        this.mode = this.pendingBaseline.mode;
-        this.magnitude = this.pendingBaseline.magnitude;
-        this.targetLevel = this.pendingBaseline.targetLevel;
-      }
+      this.on = this.confirmed.on;
+      this.mode = this.confirmed.mode;
+      this.magnitude = this.confirmed.magnitude;
+      this.targetLevel = this.confirmed.targetLevel;
       this.cancelPending();
       this.revision++;
       this.bindingGeneration++;
       this.queuedWrites = 0;
       this.boundUserId = userId;
-      this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode };
     }
   }
 
@@ -124,10 +122,10 @@ export class SideController {
     this.on = s.on;
     this.targetLevel = s.targetLevel;
     this.mode = modeOf(s.targetLevel, this.mode);
-    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode };
     if (s.targetLevel !== 0) {
       this.magnitude = intensityOf(s.targetLevel);
     }
+    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode, magnitude: this.magnitude };
     this.opts.onChange(this.view());
   }
 
@@ -140,6 +138,9 @@ export class SideController {
     this.opts.onChange(this.view());
     try {
       await this.enqueue(binding, () => this.opts.commands.setPower(userId, on));
+      if (binding !== this.bindingGeneration) {
+        throw new Error('Write canceled because the side binding changed');
+      }
       if (this.isCurrentBinding(binding)) {
         this.confirmed.on = on;
       }
@@ -210,7 +211,6 @@ export class SideController {
 
   private beginPendingLevel(): void {
     this.pendingBinding ??= this.bindingGeneration;
-    this.pendingBaseline ??= { mode: this.mode, magnitude: this.magnitude, targetLevel: this.targetLevel };
   }
 
   private cancelPending(): void {
@@ -219,7 +219,6 @@ export class SideController {
       this.timer = undefined;
     }
     this.pendingBinding = undefined;
-    this.pendingBaseline = undefined;
     this.pendingIntensity = undefined;
     this.pendingMode = undefined;
   }
@@ -251,7 +250,6 @@ export class SideController {
     const binding = this.pendingBinding;
     const userId = this.userId;
     this.pendingBinding = undefined;
-    this.pendingBaseline = undefined;
     const mode = this.pendingMode ?? this.mode;
     const intensity = this.pendingIntensity ?? (intensityOf(this.targetLevel) || this.magnitude);
     this.pendingIntensity = undefined;
@@ -275,7 +273,7 @@ export class SideController {
     try {
       await this.enqueue(binding, () => this.opts.commands.setLevel(userId, level));
       if (this.isCurrentBinding(binding)) {
-        this.confirmed = { on: true, targetLevel: level, mode };
+        this.confirmed = { on: true, targetLevel: level, mode, magnitude: intensity || this.confirmed.magnitude };
       }
     } catch (err) {
       if (this.isCurrentBinding(binding)) {
@@ -318,6 +316,7 @@ export class SideController {
     this.on = this.confirmed.on;
     this.targetLevel = this.confirmed.targetLevel;
     this.mode = this.confirmed.mode;
+    this.magnitude = this.confirmed.magnitude;
     this.opts.onChange(this.view());
   }
 }

@@ -73,10 +73,10 @@ describe('AwayAccessory writes', () => {
     expect(setAway).toHaveBeenLastCalledWith('replacement', true);
     expect(onWritten).toHaveBeenCalledTimes(1);
   });
-  it('rejects an in-flight write and clears confirmation when the occupant changes', async () => {
+  it.each([false, true])('rejects a stale in-flight write (API failure=%s)', async fails => {
     let finish!: () => void;
-    const { away, setter, onWritten, HapStatusError } = setup(vi.fn(() => new Promise<void>(r => {
-      finish = r;
+    const { away, setter, onWritten, HapStatusError } = setup(vi.fn(() => new Promise<void>((resolve, reject) => {
+      finish = () => fails ? reject(new Error('old write failed')) : resolve();
     })));
     const request = setter()(true);
     await Promise.resolve();
