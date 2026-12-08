@@ -237,6 +237,29 @@ describe('writes', () => {
     expect(onWritten).not.toHaveBeenCalled();
   });
 
+  it('cancels a deferred slider retry when the side changes occupants', async () => {
+    let finish!: () => void;
+    const { ctl, commands } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+    }));
+    const power = ctl.setActive(true);
+    ctl.setIntensity(30);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+
+    ctl.userId = 'replacement';
+    finish();
+    await power;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+
+    ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+    ctl.setIntensity(60);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledExactlyOnceWith('replacement', -60);
+  });
+
   it('keeps slider writes coalesced while a power write is pending', async () => {
     let finish!: () => void;
     const { ctl, commands } = make();

@@ -39,13 +39,14 @@ const DEFAULT_DEBOUNCE_MS = 750;
  * No Homebridge types here so it can be unit-tested directly.
  */
 export class SideController {
-  public userId: string;
+  private boundUserId: string;
 
   private on = false;
   private targetLevel = 0;
   private currentLevel = 0;
   private mode: Mode = 'cool';
   private magnitude: number;
+  private pendingUserId?: string;
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
@@ -59,11 +60,23 @@ export class SideController {
   private readonly clearTimeoutFn: typeof clearTimeout;
 
   constructor(private readonly opts: SideControllerOptions) {
-    this.userId = opts.userId;
+    this.boundUserId = opts.userId;
     this.magnitude = opts.lastMagnitude && opts.lastMagnitude > 0 ? opts.lastMagnitude : DEFAULT_MAGNITUDE;
     this.debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.setTimeoutFn = opts.setTimeoutFn ?? setTimeout;
     this.clearTimeoutFn = opts.clearTimeoutFn ?? clearTimeout;
+  }
+
+  get userId(): string {
+    return this.boundUserId;
+  }
+
+  set userId(userId: string) {
+    if (this.boundUserId !== userId) {
+      this.cancelPending();
+      this.revision++;
+      this.boundUserId = userId;
+    }
   }
 
   get lastMagnitude(): number {
@@ -183,11 +196,13 @@ export class SideController {
       this.clearTimeoutFn(this.timer);
       this.timer = undefined;
     }
+    this.pendingUserId = undefined;
     this.pendingIntensity = undefined;
     this.pendingMode = undefined;
   }
 
   private schedule(): void {
+    this.pendingUserId ??= this.userId;
     if (this.timer) {
       this.clearTimeoutFn(this.timer);
     }
@@ -203,7 +218,7 @@ export class SideController {
    * intensity/mode from this call are left in place for the retry).
    */
   private async flush(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || this.pendingUserId !== this.userId) {
       return;
     }
     if (this.queuedWrites > 0) {
@@ -211,6 +226,8 @@ export class SideController {
       return;
     }
 
+    const userId = this.pendingUserId;
+    this.pendingUserId = undefined;
     const mode = this.pendingMode ?? this.mode;
     const intensity = this.pendingIntensity ?? (intensityOf(this.targetLevel) || this.magnitude);
     this.pendingIntensity = undefined;
@@ -231,7 +248,6 @@ export class SideController {
     this.opts.onChange(this.view());
 
     const revision = this.revision;
-    const userId = this.userId;
     try {
       await this.enqueue(() => this.opts.commands.setLevel(userId, level));
       this.confirmed = { on: true, targetLevel: level, mode };
