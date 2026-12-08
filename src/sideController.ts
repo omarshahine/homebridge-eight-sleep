@@ -47,6 +47,7 @@ export class SideController {
   private mode: Mode = 'cool';
   private magnitude: number;
   private pendingUserId?: string;
+  private pendingBaseline?: { mode: Mode; magnitude: number; targetLevel: number };
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
@@ -73,6 +74,11 @@ export class SideController {
 
   set userId(userId: string) {
     if (this.boundUserId !== userId) {
+      if (this.pendingBaseline) {
+        this.mode = this.pendingBaseline.mode;
+        this.magnitude = this.pendingBaseline.magnitude;
+        this.targetLevel = this.pendingBaseline.targetLevel;
+      }
       this.cancelPending();
       this.revision++;
       this.boundUserId = userId;
@@ -144,6 +150,7 @@ export class SideController {
 
   /** Optimistic: the tile flips sign immediately; the write happens after the debounce. */
   setMode(mode: Mode): void {
+    this.beginPendingLevel();
     this.revision++;
     this.pendingMode = mode;
     this.mode = mode;
@@ -154,6 +161,7 @@ export class SideController {
 
   /** Optimistic: the slider stays where the user put it; the write happens after the debounce. */
   setIntensity(intensity: number): void {
+    this.beginPendingLevel();
     this.revision++;
     const v = Math.max(0, Math.min(100, Math.round(intensity)));
     this.pendingIntensity = v;
@@ -171,6 +179,7 @@ export class SideController {
    * with the slider so a dial drag is one write.
    */
   setTargetTemperature(celsius: number): void {
+    this.beginPendingLevel();
     this.revision++;
     const level = levelFromCelsius(celsius);
     const mode = modeOf(level, this.mode);
@@ -191,18 +200,23 @@ export class SideController {
     this.cancelPending();
   }
 
+  private beginPendingLevel(): void {
+    this.pendingUserId ??= this.userId;
+    this.pendingBaseline ??= { mode: this.mode, magnitude: this.magnitude, targetLevel: this.targetLevel };
+  }
+
   private cancelPending(): void {
     if (this.timer) {
       this.clearTimeoutFn(this.timer);
       this.timer = undefined;
     }
     this.pendingUserId = undefined;
+    this.pendingBaseline = undefined;
     this.pendingIntensity = undefined;
     this.pendingMode = undefined;
   }
 
   private schedule(): void {
-    this.pendingUserId ??= this.userId;
     if (this.timer) {
       this.clearTimeoutFn(this.timer);
     }
@@ -228,6 +242,7 @@ export class SideController {
 
     const userId = this.pendingUserId;
     this.pendingUserId = undefined;
+    this.pendingBaseline = undefined;
     const mode = this.pendingMode ?? this.mode;
     const intensity = this.pendingIntensity ?? (intensityOf(this.targetLevel) || this.magnitude);
     this.pendingIntensity = undefined;

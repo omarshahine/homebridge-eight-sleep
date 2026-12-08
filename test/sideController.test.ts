@@ -243,18 +243,25 @@ describe('writes', () => {
     commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
       finish = resolve;
     }));
+    ctl.applyState({ on: false, targetLevel: -20, currentLevel: 0, nowHeating: false });
     const power = ctl.setActive(true);
+    ctl.setMode('heat');
     ctl.setIntensity(30);
     await vi.advanceTimersByTimeAsync(750);
     expect(commands.setLevel).not.toHaveBeenCalled();
 
     ctl.userId = 'replacement';
+    expect(ctl.view().mode).toBe('cool');
+    expect(ctl.view().intensity).toBe(20);
+    expect(ctl.lastMagnitude).toBe(20);
     finish();
     await power;
     await vi.advanceTimersByTimeAsync(750);
     expect(commands.setLevel).not.toHaveBeenCalled();
 
     ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+    expect(ctl.view().mode).toBe('cool');
+    expect(ctl.lastMagnitude).toBe(20);
     ctl.setIntensity(60);
     await vi.advanceTimersByTimeAsync(750);
     expect(commands.setLevel).toHaveBeenCalledExactlyOnceWith('replacement', -60);
