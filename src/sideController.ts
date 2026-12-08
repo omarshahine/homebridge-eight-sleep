@@ -46,12 +46,14 @@ export class SideController {
   private currentLevel = 0;
   private mode: Mode = 'cool';
   private magnitude: number;
-  private pendingUserId?: string;
+  private bindingGeneration = 0;
+  private pendingBinding?: number;
   private pendingBaseline?: { mode: Mode; magnitude: number; targetLevel: number };
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
   private writeTail?: Promise<void>;
+  // Counts only this binding; writeTail still serializes requests across rebindings.
   private queuedWrites = 0;
   private revision = 0;
   private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode };
@@ -81,7 +83,10 @@ export class SideController {
       }
       this.cancelPending();
       this.revision++;
+      this.bindingGeneration++;
+      this.queuedWrites = 0;
       this.boundUserId = userId;
+      this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode };
     }
   }
 
@@ -130,19 +135,22 @@ export class SideController {
     this.cancelPending();
     const revision = ++this.revision;
     const userId = this.userId;
+    const binding = this.bindingGeneration;
     this.on = on;
     this.opts.onChange(this.view());
     try {
-      await this.enqueue(() => this.opts.commands.setPower(userId, on));
-      this.confirmed.on = on;
+      await this.enqueue(binding, () => this.opts.commands.setPower(userId, on));
+      if (this.isCurrentBinding(binding)) {
+        this.confirmed.on = on;
+      }
     } catch (err) {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.rollback(revision);
         this.opts.onError?.(err);
       }
       throw err;
     } finally {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.opts.onWritten?.();
       }
     }
@@ -201,7 +209,7 @@ export class SideController {
   }
 
   private beginPendingLevel(): void {
-    this.pendingUserId ??= this.userId;
+    this.pendingBinding ??= this.bindingGeneration;
     this.pendingBaseline ??= { mode: this.mode, magnitude: this.magnitude, targetLevel: this.targetLevel };
   }
 
@@ -210,7 +218,7 @@ export class SideController {
       this.clearTimeoutFn(this.timer);
       this.timer = undefined;
     }
-    this.pendingUserId = undefined;
+    this.pendingBinding = undefined;
     this.pendingBaseline = undefined;
     this.pendingIntensity = undefined;
     this.pendingMode = undefined;
@@ -232,7 +240,7 @@ export class SideController {
    * intensity/mode from this call are left in place for the retry).
    */
   private async flush(): Promise<void> {
-    if (this.disposed || this.pendingUserId !== this.userId) {
+    if (this.disposed || this.pendingBinding !== this.bindingGeneration) {
       return;
     }
     if (this.queuedWrites > 0) {
@@ -240,8 +248,9 @@ export class SideController {
       return;
     }
 
-    const userId = this.pendingUserId;
-    this.pendingUserId = undefined;
+    const binding = this.pendingBinding;
+    const userId = this.userId;
+    this.pendingBinding = undefined;
     this.pendingBaseline = undefined;
     const mode = this.pendingMode ?? this.mode;
     const intensity = this.pendingIntensity ?? (intensityOf(this.targetLevel) || this.magnitude);
@@ -264,25 +273,39 @@ export class SideController {
 
     const revision = this.revision;
     try {
-      await this.enqueue(() => this.opts.commands.setLevel(userId, level));
-      this.confirmed = { on: true, targetLevel: level, mode };
+      await this.enqueue(binding, () => this.opts.commands.setLevel(userId, level));
+      if (this.isCurrentBinding(binding)) {
+        this.confirmed = { on: true, targetLevel: level, mode };
+      }
     } catch (err) {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.rollback(revision);
         this.opts.onError?.(err);
       }
     } finally {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.opts.onWritten?.();
       }
     }
   }
 
-  private enqueue(command: () => Promise<void>): Promise<void> {
+  private isCurrentBinding(binding: number): boolean {
+    return !this.disposed && binding === this.bindingGeneration;
+  }
+
+  private enqueue(binding: number, command: () => Promise<void>): Promise<void> {
     this.queuedWrites++;
-    const request = this.writeTail ? this.writeTail.then(command) : command();
+    const run = async () => {
+      if (!this.isCurrentBinding(binding)) {
+        throw new Error('Write canceled because the side binding changed');
+      }
+      return command();
+    };
+    const request = this.writeTail ? this.writeTail.then(run) : run();
     const settled = request.finally(() => {
-      this.queuedWrites--;
+      if (binding === this.bindingGeneration) {
+        this.queuedWrites--;
+      }
     });
     this.writeTail = settled.catch(() => undefined);
     return settled;
