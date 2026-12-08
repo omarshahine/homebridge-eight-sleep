@@ -49,7 +49,6 @@ export class SideController {
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
-  private writeInFlight = false;
   private writeTail?: Promise<void>;
   private queuedWrites = 0;
   private revision = 0;
@@ -207,7 +206,7 @@ export class SideController {
     if (this.disposed) {
       return;
     }
-    if (this.writeInFlight) {
+    if (this.queuedWrites > 0) {
       this.schedule();
       return;
     }
@@ -231,7 +230,6 @@ export class SideController {
     this.on = true; // setLevel implies "smart"
     this.opts.onChange(this.view());
 
-    this.writeInFlight = true;
     const revision = this.revision;
     const userId = this.userId;
     try {
@@ -243,7 +241,6 @@ export class SideController {
         this.opts.onError?.(err);
       }
     } finally {
-      this.writeInFlight = false;
       if (!this.disposed) {
         this.opts.onWritten?.();
       }

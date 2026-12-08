@@ -237,6 +237,25 @@ describe('writes', () => {
     expect(onWritten).not.toHaveBeenCalled();
   });
 
+  it('keeps slider writes coalesced while a power write is pending', async () => {
+    let finish!: () => void;
+    const { ctl, commands } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+    }));
+    const power = ctl.setActive(true);
+    ctl.setIntensity(30);
+    await vi.advanceTimersByTimeAsync(750);
+    ctl.setIntensity(60);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+    finish();
+    await power;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledTimes(1);
+    expect(commands.setLevel).toHaveBeenCalledWith('L', -60);
+  });
+
   it('serializes overlapping flushes', async () => {
     let resolve!: () => void;
     const { ctl, commands } = make();

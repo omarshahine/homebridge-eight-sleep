@@ -39,7 +39,7 @@ function setup(setAway = vi.fn(async () => undefined)) {
     accessory: accessory as unknown as PlatformAccessory,
     client: { setAway } as unknown as EightSleepClient,
     userId: 'R',
-    displayName: 'Lora Away',
+    displayName: 'Away',
     model: 'Pod',
     firmware: '1',
     serial: 'D-right-away',
@@ -50,9 +50,32 @@ function setup(setAway = vi.fn(async () => undefined)) {
 }
 
 describe('AwayAccessory writes', () => {
-  it('clears confirmation and ignores the previous binding completion', async () => {
+  it('rejects a queued write when the occupant changes before it starts', async () => {
     let finish!: () => void;
-    const { away, setter, onWritten } = setup(vi.fn(() => new Promise<void>(r => {
+    const { away, setter, setAway, onWritten, HapStatusError } = setup(vi.fn(() => new Promise<void>(resolve => {
+      finish = resolve;
+    })));
+    const first = setter()(true);
+    const firstResult = expect(first).rejects.toBeInstanceOf(HapStatusError);
+    await Promise.resolve();
+    const queued = setter()(false);
+    const queuedResult = expect(queued).rejects.toBeInstanceOf(HapStatusError);
+    away.setUserId('replacement');
+    finish();
+    await Promise.all([firstResult, queuedResult]);
+    expect(setAway).toHaveBeenCalledTimes(1);
+    expect(away.isAway).toBe(false);
+    expect(away.confirmationPending).toBe(false);
+    expect(onWritten).not.toHaveBeenCalled();
+
+    setAway.mockResolvedValueOnce(undefined);
+    await setter()(true);
+    expect(setAway).toHaveBeenLastCalledWith('replacement', true);
+    expect(onWritten).toHaveBeenCalledTimes(1);
+  });
+  it('rejects an in-flight write and clears confirmation when the occupant changes', async () => {
+    let finish!: () => void;
+    const { away, setter, onWritten, HapStatusError } = setup(vi.fn(() => new Promise<void>(r => {
       finish = r;
     })));
     const request = setter()(true);
@@ -60,7 +83,7 @@ describe('AwayAccessory writes', () => {
     away.setUserId('replacement');
     away.applyAway(false);
     finish();
-    await request;
+    await expect(request).rejects.toBeInstanceOf(HapStatusError);
     expect(away.isAway).toBe(false);
     expect(away.confirmationPending).toBe(false);
     expect(onWritten).not.toHaveBeenCalled();
