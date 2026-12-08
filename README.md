@@ -73,10 +73,12 @@ Use the Homebridge UI, or add a platform block:
 
 ## Development
 
-Use Node.js 24 for development, CI, and publishing. The lint and test tools
+Use Node.js 24 for development, build checks, and publishing. The lint and test tools
 require newer Node versions than the plugin itself. The consumer runtime range
 in `package.json` remains supported. Run `npm ci`, `npm run lint`,
-`npm run build`, and `npm test` before opening a pull request.
+`npm run build`, and `npm test` before opening a pull request. CI also runs
+`node --test test/runtime.test.mjs` against the compiled plugin without development
+dependencies on Node.js 20.18, 22.10, and 24 to check the supported runtime range.
 
 `npm pack` and `npm publish` build the distributable through `prepack`.
 

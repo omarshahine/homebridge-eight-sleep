@@ -237,6 +237,158 @@ describe('writes', () => {
     expect(onWritten).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['power', false], ['power', true], ['level', false], ['level', true],
+  ] as const)('isolates replacement state from an old %s write (failure=%s)', async (kind, fails) => {
+    let settleOld!: () => void;
+    let rejectNew!: (err: Error) => void;
+    const onError = vi.fn();
+    const { ctl, commands, onWritten } = make({ onError });
+    const oldCommand = kind === 'power' ? commands.setPower : commands.setLevel;
+    oldCommand.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      settleOld = () => fails ? reject(new Error('old write failed')) : resolve();
+    }));
+    ctl.applyState({ on: true, targetLevel: -20, currentLevel: 0, nowHeating: false });
+    let oldResult: Promise<unknown> = Promise.resolve();
+    if (kind === 'power') {
+      oldResult = expect(ctl.setActive(false)).rejects.toThrow();
+    } else {
+      ctl.setIntensity(30);
+      await vi.advanceTimersByTimeAsync(750);
+    }
+
+    ctl.userId = 'replacement';
+    ctl.applyState({ on: true, targetLevel: 40, currentLevel: 20, nowHeating: true });
+    expect(ctl.view()).toMatchObject({ active: true, mode: 'heat', intensity: 40 });
+    expect(ctl.lastMagnitude).toBe(40);
+    commands.setLevel.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectNew = reject;
+    }));
+    ctl.setIntensity(60);
+    await vi.advanceTimersByTimeAsync(750);
+    ctl.applyState({ on: false, targetLevel: 10, currentLevel: 0, nowHeating: false });
+    expect(ctl.view()).toMatchObject({ active: true, mode: 'heat', intensity: 60 });
+
+    settleOld();
+    await oldResult;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onWritten).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(commands.setLevel).toHaveBeenLastCalledWith('replacement', 60);
+    ctl.applyState({ on: false, targetLevel: 10, currentLevel: 0, nowHeating: false });
+    expect(ctl.view()).toMatchObject({ active: true, mode: 'heat', intensity: 60 });
+
+    rejectNew(new Error('replacement write failed'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctl.view()).toMatchObject({ active: true, mode: 'heat', intensity: 40 });
+    expect(onWritten).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    ctl.applyState({ on: true, targetLevel: 25, currentLevel: 0, nowHeating: true });
+    expect(ctl.view().intensity).toBe(25);
+  });
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'restores confirmed level fallback for a neutral replacement (failure=%s, newer gesture=%s)', async (fails, newerGesture) => {
+      let settle!: () => void;
+      const onError = vi.fn();
+      const { ctl, commands, onWritten } = make({ onError });
+      commands.setLevel.mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+        settle = () => fails ? reject(new Error('old level failed')) : resolve();
+      }));
+      ctl.applyState({ on: true, targetLevel: -20, currentLevel: 0, nowHeating: false });
+      ctl.setMode('heat');
+      ctl.setIntensity(60);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(commands.setLevel).toHaveBeenLastCalledWith('L', 60);
+      if (newerGesture) {
+        // A second gesture must not replace the fallback with the first optimistic write.
+        ctl.setIntensity(70);
+      }
+      ctl.userId = 'replacement';
+      ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+      expect(ctl.view()).toMatchObject({ active: false, mode: 'cool', intensity: 0 });
+      expect(ctl.lastMagnitude).toBe(20);
+      settle();
+      await vi.advanceTimersByTimeAsync(750);
+      expect(onWritten).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+      expect(ctl.view()).toMatchObject({ active: false, mode: 'cool', intensity: 0 });
+      expect(ctl.lastMagnitude).toBe(20);
+      ctl.setIntensity(40);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(commands.setLevel).toHaveBeenCalledTimes(2);
+      expect(commands.setLevel).toHaveBeenLastCalledWith('replacement', -40);
+    });
+
+  it('cancels queued writes from an earlier generation even after rebinding back', async () => {
+    let finish!: () => void;
+    const { ctl, commands, onWritten } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+    }));
+    const first = expect(ctl.setActive(true)).rejects.toThrow('binding changed');
+    const queued = ctl.setActive(false);
+    const canceled = expect(queued).rejects.toThrow('binding changed');
+    ctl.userId = 'replacement';
+    ctl.userId = 'L';
+    ctl.applyState({ on: true, targetLevel: 40, currentLevel: 0, nowHeating: true });
+    finish();
+    await first;
+    await canceled;
+    expect(commands.setPower).toHaveBeenCalledTimes(1);
+    expect(onWritten).not.toHaveBeenCalled();
+    expect(ctl.view()).toMatchObject({ active: true, mode: 'heat', intensity: 40 });
+  });
+
+  it('cancels a deferred slider retry when the side changes occupants', async () => {
+    let finish!: () => void;
+    const { ctl, commands } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+    }));
+    ctl.applyState({ on: false, targetLevel: -20, currentLevel: 0, nowHeating: false });
+    const power = expect(ctl.setActive(true)).rejects.toThrow('binding changed');
+    ctl.setMode('heat');
+    ctl.setIntensity(30);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+
+    ctl.userId = 'replacement';
+    expect(ctl.view().mode).toBe('cool');
+    expect(ctl.view().intensity).toBe(20);
+    expect(ctl.lastMagnitude).toBe(20);
+    finish();
+    await power;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+
+    ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+    expect(ctl.view().mode).toBe('cool');
+    expect(ctl.lastMagnitude).toBe(20);
+    ctl.setIntensity(60);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledExactlyOnceWith('replacement', -60);
+  });
+
+  it('keeps slider writes coalesced while a power write is pending', async () => {
+    let finish!: () => void;
+    const { ctl, commands } = make();
+    commands.setPower.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finish = resolve;
+    }));
+    const power = ctl.setActive(true);
+    ctl.setIntensity(30);
+    await vi.advanceTimersByTimeAsync(750);
+    ctl.setIntensity(60);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+    finish();
+    await power;
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledTimes(1);
+    expect(commands.setLevel).toHaveBeenCalledWith('L', -60);
+  });
+
   it('serializes overlapping flushes', async () => {
     let resolve!: () => void;
     const { ctl, commands } = make();

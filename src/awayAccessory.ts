@@ -61,15 +61,16 @@ export class AwayAccessory {
         // HomeKit may overlap writes. eightctl is synchronous, so serialize
         // requests to preserve arrival order and guarantee the last intent wins.
         const request = this.writeTail.then(() => {
-          if (binding === this.bindingGeneration) {
-            return deps.client.setAway(userId, target);
+          if (binding !== this.bindingGeneration) {
+            throw new Error('Away write canceled because the occupant changed');
           }
+          return deps.client.setAway(userId, target);
         });
         this.writeTail = request.catch(() => undefined);
         try {
           await request;
           if (binding !== this.bindingGeneration) {
-            return;
+            throw new Error('Away write canceled because the occupant changed');
           }
           this.stableAway = target;
           if (this.pending?.generation === generation) {

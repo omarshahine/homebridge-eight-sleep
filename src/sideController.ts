@@ -39,32 +39,53 @@ const DEFAULT_DEBOUNCE_MS = 750;
  * No Homebridge types here so it can be unit-tested directly.
  */
 export class SideController {
-  public userId: string;
+  private boundUserId: string;
 
   private on = false;
   private targetLevel = 0;
   private currentLevel = 0;
   private mode: Mode = 'cool';
   private magnitude: number;
+  private bindingGeneration = 0;
+  private pendingBinding?: number;
   private pendingIntensity?: number;
   private pendingMode?: Mode;
   private timer?: ReturnType<typeof setTimeout>;
-  private writeInFlight = false;
   private writeTail?: Promise<void>;
+  // Counts only this binding; writeTail still serializes requests across rebindings.
   private queuedWrites = 0;
   private revision = 0;
-  private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode };
+  private confirmed = { on: false, targetLevel: 0, mode: 'cool' as Mode, magnitude: DEFAULT_MAGNITUDE };
   private disposed = false;
   private readonly debounceMs: number;
   private readonly setTimeoutFn: typeof setTimeout;
   private readonly clearTimeoutFn: typeof clearTimeout;
 
   constructor(private readonly opts: SideControllerOptions) {
-    this.userId = opts.userId;
+    this.boundUserId = opts.userId;
     this.magnitude = opts.lastMagnitude && opts.lastMagnitude > 0 ? opts.lastMagnitude : DEFAULT_MAGNITUDE;
+    this.confirmed.magnitude = this.magnitude;
     this.debounceMs = opts.debounceMs ?? DEFAULT_DEBOUNCE_MS;
     this.setTimeoutFn = opts.setTimeoutFn ?? setTimeout;
     this.clearTimeoutFn = opts.clearTimeoutFn ?? clearTimeout;
+  }
+
+  get userId(): string {
+    return this.boundUserId;
+  }
+
+  set userId(userId: string) {
+    if (this.boundUserId !== userId) {
+      this.on = this.confirmed.on;
+      this.mode = this.confirmed.mode;
+      this.magnitude = this.confirmed.magnitude;
+      this.targetLevel = this.confirmed.targetLevel;
+      this.cancelPending();
+      this.revision++;
+      this.bindingGeneration++;
+      this.queuedWrites = 0;
+      this.boundUserId = userId;
+    }
   }
 
   get lastMagnitude(): number {
@@ -101,10 +122,10 @@ export class SideController {
     this.on = s.on;
     this.targetLevel = s.targetLevel;
     this.mode = modeOf(s.targetLevel, this.mode);
-    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode };
     if (s.targetLevel !== 0) {
       this.magnitude = intensityOf(s.targetLevel);
     }
+    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode, magnitude: this.magnitude };
     this.opts.onChange(this.view());
   }
 
@@ -112,19 +133,25 @@ export class SideController {
     this.cancelPending();
     const revision = ++this.revision;
     const userId = this.userId;
+    const binding = this.bindingGeneration;
     this.on = on;
     this.opts.onChange(this.view());
     try {
-      await this.enqueue(() => this.opts.commands.setPower(userId, on));
-      this.confirmed.on = on;
+      await this.enqueue(binding, () => this.opts.commands.setPower(userId, on));
+      if (binding !== this.bindingGeneration) {
+        throw new Error('Write canceled because the side binding changed');
+      }
+      if (this.isCurrentBinding(binding)) {
+        this.confirmed.on = on;
+      }
     } catch (err) {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.rollback(revision);
         this.opts.onError?.(err);
       }
       throw err;
     } finally {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.opts.onWritten?.();
       }
     }
@@ -132,6 +159,7 @@ export class SideController {
 
   /** Optimistic: the tile flips sign immediately; the write happens after the debounce. */
   setMode(mode: Mode): void {
+    this.beginPendingLevel();
     this.revision++;
     this.pendingMode = mode;
     this.mode = mode;
@@ -142,6 +170,7 @@ export class SideController {
 
   /** Optimistic: the slider stays where the user put it; the write happens after the debounce. */
   setIntensity(intensity: number): void {
+    this.beginPendingLevel();
     this.revision++;
     const v = Math.max(0, Math.min(100, Math.round(intensity)));
     this.pendingIntensity = v;
@@ -159,6 +188,7 @@ export class SideController {
    * with the slider so a dial drag is one write.
    */
   setTargetTemperature(celsius: number): void {
+    this.beginPendingLevel();
     this.revision++;
     const level = levelFromCelsius(celsius);
     const mode = modeOf(level, this.mode);
@@ -179,11 +209,16 @@ export class SideController {
     this.cancelPending();
   }
 
+  private beginPendingLevel(): void {
+    this.pendingBinding ??= this.bindingGeneration;
+  }
+
   private cancelPending(): void {
     if (this.timer) {
       this.clearTimeoutFn(this.timer);
       this.timer = undefined;
     }
+    this.pendingBinding = undefined;
     this.pendingIntensity = undefined;
     this.pendingMode = undefined;
   }
@@ -204,14 +239,17 @@ export class SideController {
    * intensity/mode from this call are left in place for the retry).
    */
   private async flush(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || this.pendingBinding !== this.bindingGeneration) {
       return;
     }
-    if (this.writeInFlight) {
+    if (this.queuedWrites > 0) {
       this.schedule();
       return;
     }
 
+    const binding = this.pendingBinding;
+    const userId = this.userId;
+    this.pendingBinding = undefined;
     const mode = this.pendingMode ?? this.mode;
     const intensity = this.pendingIntensity ?? (intensityOf(this.targetLevel) || this.magnitude);
     this.pendingIntensity = undefined;
@@ -231,30 +269,41 @@ export class SideController {
     this.on = true; // setLevel implies "smart"
     this.opts.onChange(this.view());
 
-    this.writeInFlight = true;
     const revision = this.revision;
-    const userId = this.userId;
     try {
-      await this.enqueue(() => this.opts.commands.setLevel(userId, level));
-      this.confirmed = { on: true, targetLevel: level, mode };
+      await this.enqueue(binding, () => this.opts.commands.setLevel(userId, level));
+      if (this.isCurrentBinding(binding)) {
+        this.confirmed = { on: true, targetLevel: level, mode, magnitude: intensity || this.confirmed.magnitude };
+      }
     } catch (err) {
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.rollback(revision);
         this.opts.onError?.(err);
       }
     } finally {
-      this.writeInFlight = false;
-      if (!this.disposed) {
+      if (this.isCurrentBinding(binding)) {
         this.opts.onWritten?.();
       }
     }
   }
 
-  private enqueue(command: () => Promise<void>): Promise<void> {
+  private isCurrentBinding(binding: number): boolean {
+    return !this.disposed && binding === this.bindingGeneration;
+  }
+
+  private enqueue(binding: number, command: () => Promise<void>): Promise<void> {
     this.queuedWrites++;
-    const request = this.writeTail ? this.writeTail.then(command) : command();
+    const run = async () => {
+      if (!this.isCurrentBinding(binding)) {
+        throw new Error('Write canceled because the side binding changed');
+      }
+      return command();
+    };
+    const request = this.writeTail ? this.writeTail.then(run) : run();
     const settled = request.finally(() => {
-      this.queuedWrites--;
+      if (binding === this.bindingGeneration) {
+        this.queuedWrites--;
+      }
     });
     this.writeTail = settled.catch(() => undefined);
     return settled;
@@ -267,6 +316,7 @@ export class SideController {
     this.on = this.confirmed.on;
     this.targetLevel = this.confirmed.targetLevel;
     this.mode = this.confirmed.mode;
+    this.magnitude = this.confirmed.magnitude;
     this.opts.onChange(this.view());
   }
 }
