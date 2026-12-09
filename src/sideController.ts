@@ -125,7 +125,13 @@ export class SideController {
     if (s.targetLevel !== 0) {
       this.magnitude = intensityOf(s.targetLevel);
     }
-    this.confirmed = { on: this.on, targetLevel: this.targetLevel, mode: this.mode, magnitude: this.magnitude };
+    // A neutral poll cannot confirm the sign or magnitude of a canceled gesture.
+    this.confirmed = {
+      on: this.on,
+      targetLevel: this.targetLevel,
+      mode: s.targetLevel === 0 ? this.confirmed.mode : this.mode,
+      magnitude: s.targetLevel === 0 ? this.confirmed.magnitude : this.magnitude,
+    };
     this.opts.onChange(this.view());
   }
 
