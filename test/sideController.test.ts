@@ -49,6 +49,27 @@ describe('applyState -> view', () => {
 });
 
 describe('writes', () => {
+  it.each([false, true])('keeps the confirmed fallback through a neutral poll after canceling input (mode=%s)', async (changeMode) => {
+    const { ctl, commands } = make({ lastMagnitude: 20 });
+    ctl.applyState({ on: true, targetLevel: 0, currentLevel: 0, nowHeating: false });
+    if (changeMode) {
+      ctl.setMode('heat');
+    }
+    ctl.setIntensity(60);
+    await ctl.setActive(false);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).not.toHaveBeenCalled();
+    ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+
+    ctl.userId = 'replacement';
+    ctl.applyState({ on: false, targetLevel: 0, currentLevel: 0, nowHeating: false });
+    expect(ctl.view()).toMatchObject({ active: false, mode: 'cool', intensity: 0 });
+    expect(ctl.lastMagnitude).toBe(20);
+    ctl.setMode('heat');
+    await vi.advanceTimersByTimeAsync(750);
+    expect(commands.setLevel).toHaveBeenCalledExactlyOnceWith('replacement', 20);
+  });
+
   it('keeps newer user input when an older power command fails', async () => {
     let fail!: (err: Error) => void;
     const { ctl, commands } = make();
