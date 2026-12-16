@@ -71,7 +71,13 @@ export class SideAccessory {
 
     this.service.getCharacteristic(C.Active)
       .onGet(() => this.guard(() => this.controller.view().active ? C.Active.ACTIVE : C.Active.INACTIVE))
-      .onSet(value => this.controller.setActive(value === C.Active.ACTIVE));
+      .onSet(async value => {
+        try {
+          await this.controller.setActive(value === C.Active.ACTIVE);
+        } catch {
+          throw new api.hap.HapStatusError(api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+        }
+      });
 
     this.service.getCharacteristic(C.CurrentHeaterCoolerState)
       .onGet(() => this.guard(() => this.currentStateValue(this.controller.view())));

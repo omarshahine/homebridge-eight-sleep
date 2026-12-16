@@ -109,7 +109,10 @@ export class EightSleepClient {
 
   async device(deviceId: string): Promise<DeviceResult> {
     const res = await this.request<DeviceResponse>('GET', `${CLIENT_API}/devices/${encodeURIComponent(deviceId)}`);
-    return res.result ?? {};
+    if (!res?.result || typeof res.result !== 'object' || Array.isArray(res.result)) {
+      throw new Error('Eight Sleep device response returned no valid result');
+    }
+    return res.result;
   }
 
   async user(userId: string): Promise<{ userId: string; firstName?: string }> {
@@ -269,7 +272,7 @@ export class EightSleepClient {
       const text = await res.text().catch(() => '');
       throw new ApiError(res.status, method, url, text.replace(/\s+/g, ' ').trim());
     }
-    const text = await res.text().catch(() => '');
+    const text = await res.text();
     if (!text) {
       return {} as T;
     }
